@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/wsl-pwsh7-shim/config"
+if [[ -r "$CONFIG_FILE" ]]; then
+    # shellcheck disable=SC1090
+    . "$CONFIG_FILE"
+fi
+
+PWSH7_CMD="${WSL_PWSH7_CMD:-pwsh.exe}"
+UTF8_PREFIX="${WSL_PWSH7_UTF8_PREFIX:-[Console]::OutputEncoding=[Text.UTF8Encoding]::UTF8;}"
+
+encode_command() {
+    printf '%s' "$1" | iconv -f UTF-8 -t UTF-16LE | base64 | tr -d '\n'
+}
+
+run_cmdline() {
+    # In WSL interop, cmd.exe is usually most stable when /c receives one string.
+    case "$PWD" in
+        /mnt/[a-zA-Z]/*)
+            cmd.exe /c "$1"
+            ;;
+        *)
+            local cwd="${WSL_PWSH7_CWD:-}"
+            if [[ -z "$cwd" ]]; then
+                for candidate in "/mnt/c/Users/$USER" "/mnt/c/Windows" "/mnt/c"; do
+                    if [[ -d "$candidate" ]]; then
+                        cwd="$candidate"
+                        break
+                    fi
+                done
+            fi
+            if [[ -n "$cwd" && -d "$cwd" ]]; then
+                (cd "$cwd" && cmd.exe /c "$1")
+            else
+                cmd.exe /c "$1"
+            fi
+            ;;
+    esac
+}
+
+if [[ $# -gt 0 ]]; then
+    args=("$@")
+    for i in "${!args[@]}"; do
+        case "${args[$i]}" in
+            -Command|-command|-c|-C)
+                before=("${args[@]:0:$i}")
+                after=("${args[@]:$((i + 1))}")
+                if [[ ${#after[@]} -eq 1 && "${after[0]}" == "-" ]]; then
+                    break
+                fi
+
+                script="${after[*]}"
+                encoded="$(encode_command "$UTF8_PREFIX $script")"
+
+                cmdline="$PWSH7_CMD"
+                if [[ ${#before[@]} -gt 0 ]]; then
+                    cmdline+=" ${before[*]}"
+                fi
+                cmdline+=" -EncodedCommand $encoded"
+
+                run_cmdline "$cmdline"
+                exit $?
+                ;;
+        esac
+    done
+fi
+
+cmdline="$PWSH7_CMD"
+if [[ $# -gt 0 ]]; then
+    cmdline+=" $*"
+fi
+run_cmdline "$cmdline"
